@@ -23,6 +23,10 @@ namespace HOST
 
         private const uint ADDR_CALIB = 0x03;
 
+        private const uint ADDR_STUDIES = 292096; //0x047500, pagina 1142 (base 1)
+        private const uint EEPROM_SIZE = 524288; //Ultima direccion: 0x07FFFF
+        private const byte EEPROM_ERASE_BLOCK_SIZE = 32;
+
         private static HidDevice device;
         private static HidStream stream;
 
@@ -172,11 +176,11 @@ namespace HOST
                                         buffer = new byte[device.GetMaxInputReportLength()];
                                         bytesRead = stream.Read(buffer, 0, buffer.Length);
                                         dataRx = ConvertFrameToData(buffer, READ_EEPROM);
-                                        if (dataRx == null)
+                                        if (dataRx == null || dataRx.Length != 1)
                                         {
                                             error = true;
                                         }
-                                        if ((dataRx[0] != VERIFICATION)&&(error==false))
+                                        if (error == false && dataRx != null && dataRx.Length == 1 && dataRx[0] != VERIFICATION)
                                         {
                                             //BLoque Calib (SOLO EN LA PRIMER VERSION)
                                             byte[] calib = new byte[29];
@@ -227,6 +231,12 @@ namespace HOST
                                             {
                                                 error = true;
                                             }
+
+                                            //Inicializar estudios solo si aun no existe el marcador 0xAA.
+                                            if (error == false)
+                                            {
+                                                error = !EraseStudyMemory();
+                                            }
                                         }
 
                                         //Bloque Config
@@ -251,9 +261,12 @@ namespace HOST
                                             }
                                         }
 
-                                        //Jump to app
-                                        data = ConvertToReportSend(ConvertDataToFrame(new byte[] { }, JUMP_TO_APP));
-                                        stream.Write(data, 0, data.Length);
+                                        //Jump to app solo si toda la actualizacion fue correcta.
+                                        if (error == false)
+                                        {
+                                            data = ConvertToReportSend(ConvertDataToFrame(new byte[] { }, JUMP_TO_APP));
+                                            stream.Write(data, 0, data.Length);
+                                        }
 
                                         if (error == true)
                                         {
@@ -307,6 +320,51 @@ namespace HOST
                 fResp = new FormResponse(0, TXT_ERROR_HEX, null, false);
                 OnUpdateFormDelegate(fResp);
             }
+        }
+
+        private static bool EraseStudyMemory()
+        {
+            //Los 32 bytes 0xFF no requieren escape DLE y caben en un reporte HID.
+            //El inicio y el paso estan alineados para no cruzar paginas de 256 bytes.
+            byte[] writeBuffer = new byte[3 + EEPROM_ERASE_BLOCK_SIZE];
+            Array.Fill(writeBuffer, (byte)0xFF, 3, EEPROM_ERASE_BLOCK_SIZE);
+            byte[] readRequest = new byte[4];
+            readRequest[3] = EEPROM_ERASE_BLOCK_SIZE;
+            byte[] responseBuffer = new byte[device.GetMaxInputReportLength()];
+
+            for (uint address = ADDR_STUDIES; address < EEPROM_SIZE; address += EEPROM_ERASE_BLOCK_SIZE)
+            {
+                writeBuffer[0] = readRequest[0] = (byte)address;
+                writeBuffer[1] = readRequest[1] = (byte)(address >> 8);
+                writeBuffer[2] = readRequest[2] = (byte)(address >> 16);
+
+                byte[] report = ConvertToReportSend(ConvertDataToFrame(writeBuffer, WRITE_EEPROM));
+                stream.Write(report, 0, report.Length);
+                Array.Clear(responseBuffer);
+                int bytesRead = stream.Read(responseBuffer, 0, responseBuffer.Length);
+                if (bytesRead < 6 || ConvertFrameToData(responseBuffer, WRITE_EEPROM) == null)
+                    return false;
+
+                //Confirmar el contenido antes de permitir que se guarde el marcador 0xAA.
+                report = ConvertToReportSend(ConvertDataToFrame(readRequest, READ_EEPROM));
+                stream.Write(report, 0, report.Length);
+                Array.Clear(responseBuffer);
+                bytesRead = stream.Read(responseBuffer, 0, responseBuffer.Length);
+                if (bytesRead < 6)
+                    return false;
+
+                byte[] readBack = ConvertFrameToData(responseBuffer, READ_EEPROM);
+                if (readBack == null || readBack.Length != EEPROM_ERASE_BLOCK_SIZE)
+                    return false;
+
+                for (int i = 0; i < readBack.Length; i++)
+                {
+                    if (readBack[i] != 0xFF)
+                        return false;
+                }
+            }
+
+            return true;
         }
 
         private static byte[] ConvertFrameToData(byte[] frame, byte command)
