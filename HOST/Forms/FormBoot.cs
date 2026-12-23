@@ -9,17 +9,63 @@ namespace HOST
         public FormBoot()
         {
             InitializeComponent();
+            UpdateSelectionChanged(this, EventArgs.Empty);
             BootRoutine.OnUpdateFormDelegate += new UpdateFormDelegate(UpdateFormDelegateFound);            
         }
 
 
         private void buttonUpdate_Click(object sender, EventArgs e)
         {
-            ThreadStart ts = new ThreadStart(BootRoutine.GoRoutine);
+            bool updateFlash = checkBoxUpdateFlash.Checked;
+            bool updateEeprom = checkBoxUpdateEeprom.Checked;
+            if (!updateFlash && !updateEeprom)
+                return;
+
+            bool forceEraseStudies = updateEeprom && checkBoxEraseStudies.Checked;
+            SetProgress(progressBarFlash, labelFlashPercentage, 0);
+            SetProgress(progressBarEeprom, labelEepromPercentage, 0);
+            UpdateSelectionChanged(this, EventArgs.Empty);
+            ThreadStart ts = () => BootRoutine.GoRoutine(
+                updateFlash,
+                updateEeprom,
+                forceEraseStudies,
+                percentage => SetProgress(progressBarFlash, labelFlashPercentage, percentage),
+                percentage => SetProgress(progressBarEeprom, labelEepromPercentage, percentage));
             buttonUpdate.Enabled = false;
+            checkBoxEraseStudies.Enabled = false;
+            checkBoxUpdateFlash.Enabled = false;
+            checkBoxUpdateEeprom.Enabled = false;
             Thread nuevoThread = new Thread(ts);
             nuevoThread.Name = "Comunication Thread";
             nuevoThread.Start();
+        }
+
+        private void UpdateSelectionChanged(object? sender, EventArgs e)
+        {
+            bool updateFlash = checkBoxUpdateFlash.Checked;
+            bool updateEeprom = checkBoxUpdateEeprom.Checked;
+
+            buttonUpdate.Enabled = updateFlash || updateEeprom;
+            if (!updateEeprom)
+                checkBoxEraseStudies.Checked = false;
+            checkBoxEraseStudies.Enabled = updateEeprom;
+
+            progressBarFlash.Enabled = updateFlash;
+            progressBarEeprom.Enabled = updateEeprom;
+            labelFlashPercentage.Text = updateFlash ? progressBarFlash.Value + " %" : "Omitida";
+            labelEepromPercentage.Text = updateEeprom ? progressBarEeprom.Value + " %" : "Omitida";
+        }
+
+        private void SetProgress(ProgressBar progressBar, Label label, int percentage)
+        {
+            if (InvokeRequired)
+            {
+                Invoke((Action)(() => SetProgress(progressBar, label, percentage)));
+                return;
+            }
+
+            progressBar.Value = percentage;
+            label.Text = percentage + " %";
         }
 
         public void UpdateFormDelegateFound(object value)
@@ -54,7 +100,9 @@ namespace HOST
             else
                 //MessageBox.Show("Error durante actualizacion", "Error");
                 MessageBox.Show(((FormResponse)sender).Textlog, "Error");            
-            buttonUpdate.Enabled = true;
+            checkBoxUpdateFlash.Enabled = true;
+            checkBoxUpdateEeprom.Enabled = true;
+            UpdateSelectionChanged(this, EventArgs.Empty);
             
             //btnClose.Enabled = ((FormResponse)sender).Status;
             //exit = ((FormResponse)sender).Status;

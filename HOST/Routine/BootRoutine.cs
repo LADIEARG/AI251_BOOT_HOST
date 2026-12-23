@@ -1,4 +1,4 @@
-﻿using HidSharp;
+using HidSharp;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -25,7 +25,7 @@ namespace HOST
 
         private const uint ADDR_STUDIES = 292096; //0x047500, pagina 1142 (base 1)
         private const uint EEPROM_SIZE = 524288; //Ultima direccion: 0x07FFFF
-        private const byte EEPROM_ERASE_BLOCK_SIZE = 32;
+        private const byte EEPROM_ERASE_BLOCK_SIZE = 16;
 
         private static HidDevice device;
         private static HidStream stream;
@@ -59,272 +59,227 @@ namespace HOST
         static private ushort[] crc_table = new ushort[] {0x0000, 0x1021, 0x2042, 0x3063, 0x4084, 0x50a5, 0x60c6, 0x70e7, 0x8108, 0x9129, 0xa14a, 0xb16b, 0xc18c, 0xd1ad, 0xe1ce, 0xf1ef};
 
         public static event UpdateFormDelegate OnUpdateFormDelegate;
-        public static void GoRoutine()
+        public static void GoRoutine(bool updateFlash, bool updateEeprom, bool forceEraseStudies, Action<int> reportFlashProgress, Action<int> reportEepromProgress)
         {
-            FormResponse fResp;
-            if (HexFile.HexLineList != null)
+            if (!updateFlash && !updateEeprom)
             {
-                try
-                {
-                    //Buscar dispositivo HID                
-                    device = EnumerateDevices(0x04d8, 0x003c);
-                    if(device == null)
-                    {
-                        fResp = new FormResponse(0, TXT_ERROR_HID, null, false);
-                        OnUpdateFormDelegate(fResp);
-                        return;
-                    }
-                    //ABRIR DISPOSITIVO 
-                    stream = device.Open();
-                    if (stream != null)
-                    {
-                        //READ VERSION
-                        byte[] data = ConvertToReportSend(ConvertDataToFrame(new byte[] { }, READ_VERSION));                        
-                        stream.Write(data, 0, data.Length);
-                        byte[] buffer = new byte[device.GetMaxInputReportLength()];
-                        int bytesRead = stream.Read(buffer, 0, buffer.Length);
-                        byte[] dataRx = ConvertFrameToData(buffer, READ_VERSION);
-                        if (dataRx != null)
-                        {
-                            byte majorVer = dataRx[0];
-                            byte minorVer = dataRx[1];
-
-                            //ERASE FLASH
-                            data = ConvertToReportSend(ConvertDataToFrame(new byte[] { }, ERASE_FLASH));
-                            stream.Write(data, 0, data.Length);
-                            buffer = new byte[device.GetMaxInputReportLength()];
-                            bytesRead = stream.Read(buffer, 0, buffer.Length);
-                            dataRx = ConvertFrameToData(buffer, ERASE_FLASH);
-                            if (dataRx != null)
-                            {
-                                bool error = false;
-                                //Program Flash ------------------------------------------->
-                                foreach (byte[] line in HexFile.HexLineList)
-                                {
-                                    data = ConvertToReportSend(ConvertDataToFrame(line, PROGRAM_FLASH));
-                                    stream.Write(data, 0, data.Length);
-                                    buffer = new byte[device.GetMaxInputReportLength()];
-                                    bytesRead = stream.Read(buffer, 0, buffer.Length);
-                                    dataRx = ConvertFrameToData(buffer, PROGRAM_FLASH);
-                                    if (dataRx == null)
-                                    {
-                                        error = true;
-                                        break;
-                                    }
-                                }   
-                                if(error==false)
-                                {
-                                    //CRC Pendiente
-                                    //Del lado del PIC parece que no esta implementado correctamente, la app de microchip no llama al comando CRC nunca
-
-                                    //EEPROM IMAGENES --------------------------------------------------------->
-                                    foreach (EepromDataImg eepromDI in EepromFileImg.EepromDataImgList)
-                                    {                                                                                
-                                        for (int i = 0; i < EepromDataImg.BlockNum; i++)
-                                        {
-                                            byte[] eepBuf = new byte[EepromDataImg.BlockSize + 3]; //Data + Add
-                                            byte[] address = BitConverter.GetBytes(eepromDI.Adds[i]);
-                                            eepBuf[0] = address[0];
-                                            eepBuf[1] = address[1];
-                                            eepBuf[2] = address[2];
-                                            for(int j = 0; j < EepromDataImg.BlockSize; j++)
-                                            {
-                                                eepBuf[j+3]=eepromDI.Blocks[i][j];
-                                            }
-                                            
-                                            data = ConvertToReportSend(ConvertDataToFrame(eepBuf, WRITE_EEPROM));
-                                            stream.Write(data, 0, data.Length);
-                                            buffer = new byte[device.GetMaxInputReportLength()];
-                                            bytesRead = stream.Read(buffer, 0, buffer.Length);
-                                            dataRx = ConvertFrameToData(buffer, WRITE_EEPROM);
-                                            if (dataRx == null)
-                                            {
-                                                error = true;
-                                                break; 
-                                            }                                            
-                                        }
-                                    }
-                                    if (error == false)
-                                    {
-                                        //Version --------------------------------------->
-                                        byte[] version = new byte[5];
-                                        byte[] address = BitConverter.GetBytes(ADDR_VERSION);
-                                        version[0] = address[0];
-                                        version[1] = address[1];
-                                        version[2] = address[2];
-                                        version[3] = MAJOR_VERSION;
-                                        version[4] = MINOR_VERSION;
-                                        data = ConvertToReportSend(ConvertDataToFrame(version, WRITE_EEPROM));
-                                        stream.Write(data, 0, data.Length);
-                                        buffer = new byte[device.GetMaxInputReportLength()];
-                                        bytesRead = stream.Read(buffer, 0, buffer.Length);
-                                        dataRx = ConvertFrameToData(buffer, WRITE_EEPROM);
-                                        if (dataRx == null)
-                                        {
-                                            error = true;                                            
-                                        }
-
-                                        //READ EEP DEGUG
-                                        byte[] eepVerif = new byte[4]; //Add + Length
-                                        address = BitConverter.GetBytes(ADDR_VERIF);
-                                        eepVerif[0] = address[0];
-                                        eepVerif[1] = address[1];
-                                        eepVerif[2] = address[2];
-                                        eepVerif[3] = 1; //Length
-                                        data = ConvertToReportSend(ConvertDataToFrame(eepVerif, READ_EEPROM));
-                                        stream.Write(data, 0, data.Length);
-                                        buffer = new byte[device.GetMaxInputReportLength()];
-                                        bytesRead = stream.Read(buffer, 0, buffer.Length);
-                                        dataRx = ConvertFrameToData(buffer, READ_EEPROM);
-                                        if (dataRx == null || dataRx.Length != 1)
-                                        {
-                                            error = true;
-                                        }
-                                        if (error == false && dataRx != null && dataRx.Length == 1 && dataRx[0] != VERIFICATION)
-                                        {
-                                            //BLoque Calib (SOLO EN LA PRIMER VERSION)
-                                            byte[] calib = new byte[29];
-                                            address = BitConverter.GetBytes(ADDR_CALIB);
-                                            calib[0] = address[0];
-                                            calib[1] = address[1];
-                                            calib[2] = address[2];
-                                            calib[3] = 215; //Sonda 226
-                                            calib[4] = 195; //Sonda 1K0
-                                            calib[5] = 171; //Ipsi 500
-                                            calib[6] = 172; //Ipsi 1K0
-                                            calib[7] = 173; //Ipsi 2K0
-                                            calib[8] = 174; //Ipsi 4K0
-                                            calib[9] = 175; //Contra 500
-                                            calib[10] = 176; //Contra 1K0
-                                            calib[11] = 177; //Contra 2K0
-                                            calib[12] = 178; //Contra 4K0
-                                            ushort aux = 3000;  //delta presion +200
-                                            calib[13] = (byte)(aux & 0xFF);
-                                            calib[14] = (byte)((aux >> 8) & 0xFF);
-                                            aux = 700;  //delta presion -200
-                                            calib[15] = (byte)(aux & 0xFF);
-                                            calib[16] = (byte)((aux >> 8) & 0xFF);
-                                            aux = 50000; //0.5ml 226
-                                            calib[17] = (byte)(aux & 0xFF);
-                                            calib[18] = (byte)((aux >> 8) & 0xFF);
-                                            aux = 20000; //2.0ml 226
-                                            calib[19] = (byte)(aux & 0xFF);
-                                            calib[20] = (byte)((aux >> 8) & 0xFF);
-                                            aux = 5000; //5.0ml 226
-                                            calib[21] = (byte)(aux & 0xFF);
-                                            calib[22] = (byte)((aux >> 8) & 0xFF);
-                                            aux = 40000; //0.5ml 1K0
-                                            calib[23] = (byte)(aux & 0xFF);
-                                            calib[24] = (byte)((aux >> 8) & 0xFF);
-                                            aux = 15000; //2.0ml 1K0
-                                            calib[25] = (byte)(aux & 0xFF);
-                                            calib[26] = (byte)((aux >> 8) & 0xFF);
-                                            aux = 6000; //5.0ml 1K0
-                                            calib[27] = (byte)(aux & 0xFF);
-                                            calib[28] = (byte)((aux >> 8) & 0xFF);
-                                            data = ConvertToReportSend(ConvertDataToFrame(calib, WRITE_EEPROM));
-                                            stream.Write(data, 0, data.Length);
-                                            buffer = new byte[device.GetMaxInputReportLength()];
-                                            bytesRead = stream.Read(buffer, 0, buffer.Length);
-                                            dataRx = ConvertFrameToData(buffer, WRITE_EEPROM);
-                                            if (dataRx == null)
-                                            {
-                                                error = true;
-                                            }
-
-                                            //Inicializar estudios solo si aun no existe el marcador 0xAA.
-                                            if (error == false)
-                                            {
-                                                error = !EraseStudyMemory();
-                                            }
-                                        }
-
-                                        //Bloque Config
-
-                                        //Eeprom byte 0xAA
-                                        if (error == false)
-                                        {
-                                            byte[] verif = new byte[4];
-                                            address = BitConverter.GetBytes(ADDR_VERIF);
-                                            verif[0] = address[0]; 
-                                            verif[1] = address[1]; 
-                                            verif[2] = address[2];
-                                            verif[3] = VERIFICATION;
-                                            data = ConvertToReportSend(ConvertDataToFrame(verif, WRITE_EEPROM));
-                                            stream.Write(data, 0, data.Length);
-                                            buffer = new byte[device.GetMaxInputReportLength()];
-                                            bytesRead = stream.Read(buffer, 0, buffer.Length);
-                                            dataRx = ConvertFrameToData(buffer, WRITE_EEPROM);
-                                            if (dataRx == null)
-                                            {
-                                                error = true;
-                                            }
-                                        }
-
-                                        //Jump to app solo si toda la actualizacion fue correcta.
-                                        if (error == false)
-                                        {
-                                            data = ConvertToReportSend(ConvertDataToFrame(new byte[] { }, JUMP_TO_APP));
-                                            stream.Write(data, 0, data.Length);
-                                        }
-
-                                        if (error == true)
-                                        {
-                                            fResp = new FormResponse(0, TXT_ERROR_UPDATE, null, false);
-                                            OnUpdateFormDelegate(fResp);
-                                        }
-                                        else
-                                        {
-                                            fResp = new FormResponse(100, TXT_END_OK, null, true);
-                                            OnUpdateFormDelegate(fResp);
-                                        }
-                                    }
-                                    else
-                                    {
-                                        fResp = new FormResponse(0, TXT_ERROR_UPDATE, null, false);
-                                        OnUpdateFormDelegate(fResp);
-                                    }
-                                }
-                                else
-                                {
-                                    fResp = new FormResponse(0, TXT_ERROR_UPDATE, null, false);
-                                    OnUpdateFormDelegate(fResp);
-                                }
-                            }
-                            else
-                            {
-                                fResp = new FormResponse(0, TXT_ERROR_UPDATE, null, false);
-                                OnUpdateFormDelegate(fResp);
-                            }                                
-                        }
-                        else
-                        {
-                            fResp = new FormResponse(0, TXT_ERROR_UPDATE, null, false);
-                            OnUpdateFormDelegate(fResp);
-                        }
-                    }
-                    else
-                    {
-                        fResp = new FormResponse(0, TXT_ERROR_HID, null, false);
-                        OnUpdateFormDelegate(fResp);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    fResp = new FormResponse(0, TXT_ERROR_HID, null, false);
-                    OnUpdateFormDelegate(fResp);
-                }                
+                OnUpdateFormDelegate(new FormResponse(0, "Seleccione una memoria para actualizar", null, false));
+                return;
             }
-            else
+
+            //Una actualizacion exclusiva de EEPROM no necesita el archivo HEX.
+            if (updateFlash && HexFile.HexLineList == null)
             {
-                fResp = new FormResponse(0, TXT_ERROR_HEX, null, false);
-                OnUpdateFormDelegate(fResp);
+                OnUpdateFormDelegate(new FormResponse(0, TXT_ERROR_HEX, null, false));
+                return;
+            }
+
+            try
+            {
+                device = EnumerateDevices(0x04d8, 0x003c);
+                if (device == null)
+                {
+                    OnUpdateFormDelegate(new FormResponse(0, TXT_ERROR_HID, null, false));
+                    return;
+                }
+
+                stream = device.Open();
+                if (stream == null)
+                {
+                    OnUpdateFormDelegate(new FormResponse(0, TXT_ERROR_HID, null, false));
+                    return;
+                }
+
+                //Comprobar la comunicacion con el bootloader.
+                byte[]? bootVersion = ExchangeCommand(READ_VERSION, Array.Empty<byte>());
+                if (bootVersion == null || bootVersion.Length < 2 ||
+                    (updateFlash && !UpdateFlash(reportFlashProgress)) ||
+                    (updateEeprom && !UpdateEeprom(forceEraseStudies, reportEepromProgress)))
+                {
+                    OnUpdateFormDelegate(new FormResponse(0, TXT_ERROR_UPDATE, null, false));
+                    return;
+                }
+
+                //Saltar a la aplicacion solo si todas las etapas seleccionadas terminaron correctamente.
+                byte[] data = ConvertToReportSend(ConvertDataToFrame(Array.Empty<byte>(), JUMP_TO_APP));
+                stream.Write(data, 0, data.Length);
+                OnUpdateFormDelegate(new FormResponse(100, TXT_END_OK, null, true));
+            }
+            catch (Exception)
+            {
+                OnUpdateFormDelegate(new FormResponse(0, TXT_ERROR_HID, null, false));
             }
         }
 
-        private static bool EraseStudyMemory()
+        //Enviar un comando y comprobar su respuesta usando el protocolo HID existente.
+        private static byte[]? ExchangeCommand(byte command, byte[] payload)
         {
-            //Los 32 bytes 0xFF no requieren escape DLE y caben en un reporte HID.
+            byte[] data = ConvertToReportSend(ConvertDataToFrame(payload, command));
+            stream.Write(data, 0, data.Length);
+            byte[] buffer = new byte[device.GetMaxInputReportLength()];
+            int bytesRead = stream.Read(buffer, 0, buffer.Length);
+            return ConvertFrameToData(buffer, command);
+        }
+
+        private static bool UpdateFlash(Action<int> reportProgress)
+        {
+            Action advanceFlash = CreateProgressCounter(HexFile.HexLineList.Count + 1, reportProgress);
+
+            //Borrado y programacion de la Flash.
+            if (ExchangeCommand(ERASE_FLASH, Array.Empty<byte>()) == null)
+                return false;
+            advanceFlash();
+
+            foreach (byte[] line in HexFile.HexLineList)
+            {
+                if (ExchangeCommand(PROGRAM_FLASH, line) == null)
+                    return false;
+                advanceFlash();
+            }
+
+            //CRC completo de la Flash pendiente en el firmware del bootloader.
+            return true;
+        }
+
+        private static bool UpdateEeprom(bool forceEraseStudies, Action<int> reportProgress)
+        {
+            //Leer primero el marcador para incluir solo las operaciones necesarias en el progreso.
+            byte[] eepVerif = new byte[4]; //Add + Length
+            byte[] address = BitConverter.GetBytes(ADDR_VERIF);
+            eepVerif[0] = address[0];
+            eepVerif[1] = address[1];
+            eepVerif[2] = address[2];
+            eepVerif[3] = 1;
+            byte[]? dataRx = ExchangeCommand(READ_EEPROM, eepVerif);
+            if (dataRx == null || dataRx.Length != 1)
+                return false;
+
+            bool initializeEeprom = dataRx[0] != VERIFICATION;
+            bool eraseStudies = initializeEeprom || forceEraseStudies;
+            int eepromOperations = EepromFileImg.EepromDataImgList.Count * (int)EepromDataImg.BlockNum + 2; //Imagenes, version y marcador.
+            if (initializeEeprom)
+                eepromOperations++; //Calibracion inicial.
+            if (eraseStudies)
+                eepromOperations += (int)((EEPROM_SIZE - ADDR_STUDIES) / EEPROM_ERASE_BLOCK_SIZE);
+            Action advanceEeprom = CreateProgressCounter(eepromOperations, reportProgress);
+
+            //Imagenes.
+            foreach (EepromDataImg eepromDI in EepromFileImg.EepromDataImgList)
+            {
+                for (int i = 0; i < EepromDataImg.BlockNum; i++)
+                {
+                    byte[] eepBuf = new byte[EepromDataImg.BlockSize + 3]; //Data + Add
+                    address = BitConverter.GetBytes(eepromDI.Adds[i]);
+                    eepBuf[0] = address[0];
+                    eepBuf[1] = address[1];
+                    eepBuf[2] = address[2];
+                    for (int j = 0; j < EepromDataImg.BlockSize; j++)
+                        eepBuf[j + 3] = eepromDI.Blocks[i][j];
+
+                    if (ExchangeCommand(WRITE_EEPROM, eepBuf) == null)
+                        return false;
+                    advanceEeprom();
+                }
+            }
+
+            //Version.
+            byte[] version = new byte[5];
+            address = BitConverter.GetBytes(ADDR_VERSION);
+            version[0] = address[0];
+            version[1] = address[1];
+            version[2] = address[2];
+            version[3] = MAJOR_VERSION;
+            version[4] = MINOR_VERSION;
+            if (ExchangeCommand(WRITE_EEPROM, version) == null)
+                return false;
+            advanceEeprom();
+
+            if (initializeEeprom)
+            {
+                //Bloque de calibracion (solo en la primera actualizacion).
+                byte[] calib = new byte[29];
+                address = BitConverter.GetBytes(ADDR_CALIB);
+                calib[0] = address[0];
+                calib[1] = address[1];
+                calib[2] = address[2];
+                calib[3] = 215; //Sonda 226
+                calib[4] = 195; //Sonda 1K0
+                calib[5] = 171; //Ipsi 500
+                calib[6] = 172; //Ipsi 1K0
+                calib[7] = 173; //Ipsi 2K0
+                calib[8] = 174; //Ipsi 4K0
+                calib[9] = 175; //Contra 500
+                calib[10] = 176; //Contra 1K0
+                calib[11] = 177; //Contra 2K0
+                calib[12] = 178; //Contra 4K0
+                ushort aux = 3000;  //delta presion +200
+                calib[13] = (byte)(aux & 0xFF);
+                calib[14] = (byte)((aux >> 8) & 0xFF);
+                aux = 700;  //delta presion -200
+                calib[15] = (byte)(aux & 0xFF);
+                calib[16] = (byte)((aux >> 8) & 0xFF);
+                aux = 50000; //0.5ml 226
+                calib[17] = (byte)(aux & 0xFF);
+                calib[18] = (byte)((aux >> 8) & 0xFF);
+                aux = 20000; //2.0ml 226
+                calib[19] = (byte)(aux & 0xFF);
+                calib[20] = (byte)((aux >> 8) & 0xFF);
+                aux = 5000; //5.0ml 226
+                calib[21] = (byte)(aux & 0xFF);
+                calib[22] = (byte)((aux >> 8) & 0xFF);
+                aux = 40000; //0.5ml 1K0
+                calib[23] = (byte)(aux & 0xFF);
+                calib[24] = (byte)((aux >> 8) & 0xFF);
+                aux = 15000; //2.0ml 1K0
+                calib[25] = (byte)(aux & 0xFF);
+                calib[26] = (byte)((aux >> 8) & 0xFF);
+                aux = 6000; //5.0ml 1K0
+                calib[27] = (byte)(aux & 0xFF);
+                calib[28] = (byte)((aux >> 8) & 0xFF);
+                if (ExchangeCommand(WRITE_EEPROM, calib) == null)
+                    return false;
+                advanceEeprom();
+            }
+
+            //Inicializar estudios en la primera actualizacion o si se fuerza su borrado.
+            //El borrado forzado no modifica la calibracion de un equipo inicializado.
+            if (eraseStudies && !EraseStudyMemory(advanceEeprom))
+                return false;
+
+            //Marcador de EEPROM inicializada.
+            byte[] verif = new byte[4];
+            address = BitConverter.GetBytes(ADDR_VERIF);
+            verif[0] = address[0];
+            verif[1] = address[1];
+            verif[2] = address[2];
+            verif[3] = VERIFICATION;
+            if (ExchangeCommand(WRITE_EEPROM, verif) == null)
+                return false;
+            advanceEeprom();
+
+            return true;
+        }
+
+
+        //Contar operaciones confirmadas y notificar solo cuando cambia el porcentaje entero.
+        private static Action CreateProgressCounter(int total, Action<int> reportProgress)
+        {
+            int completed = 0;
+            int lastPercentage = 0;
+            return () =>
+            {
+                int percentage = ++completed * 100 / total;
+                if (percentage != lastPercentage)
+                {
+                    lastPercentage = percentage;
+                    reportProgress(percentage);
+                }
+            };
+        }
+
+        private static bool EraseStudyMemory(Action advanceProgress)
+        {
+            //Escribir y verificar bloques de 16 bytes 0xFF compatibles con el bootloader.
             //El inicio y el paso estan alineados para no cruzar paginas de 256 bytes.
             byte[] writeBuffer = new byte[3 + EEPROM_ERASE_BLOCK_SIZE];
             Array.Fill(writeBuffer, (byte)0xFF, 3, EEPROM_ERASE_BLOCK_SIZE);
@@ -362,6 +317,7 @@ namespace HOST
                     if (readBack[i] != 0xFF)
                         return false;
                 }
+                advanceProgress();
             }
 
             return true;
